@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Planner's Planner - Cloud Workflow</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Firebase 설정 (환경에 의해 자동 주입됨)
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'planners-planner-final';
+
+        window.db = db;
+        window.auth = auth;
+        window.appId = appId;
+
+        // 전역 스타일 설정
+        const style = document.createElement('style');
+        style.innerHTML = `
+            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+            body { font-family: 'Inter', sans-serif; background-color: #f8fafc; color: #1e293b; }
+            .glass-card { background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(10px); border: 1px solid rgba(226, 232, 240, 0.8); }
+            .task-cascade { border-left: 2px dashed #e2e8f0; margin-left: 1rem; padding-left: 0.75rem; }
+            .scrollbar-hide::-webkit-scrollbar { display: none; }
+            
+            /* 사이드바 메뉴 정렬 조정 */
+            .nav-btn { display: flex; align-items: center; justify-content: flex-start; width: 100%; gap: 10px; padding: 10px 14px; border-radius: 8px; transition: all 0.2s; text-align: left; }
+            .nav-active { background-color: #2563eb !important; color: white !important; }
+            
+            /* 버튼 초소형화 (높이 12px, 폰트 6.5px) */
+            .btn-icon { p-0 rounded border border-slate-100 shadow-sm transition-all active:scale-90 hover:bg-slate-100 flex items-center justify-center h-4 w-4 shrink-0; }
+            .status-badge { font-size: 6.5px; font-weight: 700; padding: 0 4px; border-radius: 2px; transition: all 0.2s; flex-shrink: 0; cursor: pointer; height: 12px; display: flex; align-items: center; justify-content: center; min-width: 42px; border: 1px solid transparent; text-transform: uppercase; letter-spacing: -0.01em; line-height: 1; }
+            
+            .animate-fadeIn { animation: fadeIn 0.3s ease-out; }
+            @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+        `;
+        document.head.appendChild(style);
+    </script>
+</head>
+<body class="overflow-hidden">
+
+    <div class="flex h-screen">
+        <!-- 사이드바 네비게이션 -->
+        <aside class="w-64 bg-slate-900 text-white flex flex-col shrink-0">
+            <div class="p-6 pb-2">
+                <h1 class="text-xl font-bold flex items-center gap-2">
+                    <i data-lucide="book-marked" class="text-blue-400"></i>
+                    Planner's Planner
+                </h1>
+            </div>
+            <nav class="flex-1 px-3 space-y-1 mt-8" id="main-nav">
+                <button onclick="switchView('dashboard')" id="nav-dashboard" class="nav-btn nav-active">
+                    <i data-lucide="layout-dashboard" class="w-5 h-5"></i>
+                    <span class="text-sm font-medium">Dashboard</span>
+                </button>
+                <button onclick="switchView('report')" id="nav-report" class="nav-btn text-slate-400 hover:bg-slate-800 hover:text-slate-200">
+                    <i data-lucide="file-text" class="w-5 h-5"></i>
+                    <span class="text-sm font-medium">Report Mode</span>
+                </button>
+                <button onclick="switchView('archive')" id="nav-archive" class="nav-btn text-slate-400 hover:bg-slate-800 hover:text-slate-200">
+                    <i data-lucide="archive" class="w-5 h-5"></i>
+                    <span class="text-sm font-medium">Year-End Review</span>
+                </button>
+            </nav>
+            <div class="p-4 border-t border-slate-800 flex flex-col gap-2">
+                <button onclick="exportToCSV()" class="w-full flex items-center justify-center gap-2 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-[10px] font-bold text-slate-300 transition-all">
+                    <i data-lucide="download" class="w-3 h-3"></i> Export to CSV
+                </button>
+                <div id="sync-status" class="text-[9px] text-slate-500 text-center uppercase font-bold tracking-widest flex items-center justify-center gap-1">
+                    <div class="w-1.5 h-1.5 rounded-full bg-orange-400 animate-pulse"></div> Connecting...
+                </div>
+            </div>
+        </aside>
+
+        <!-- 메인 콘텐츠 영역 -->
+        <main class="flex-1 flex flex-col overflow-hidden bg-slate-50">
+            <header class="h-16 bg-white border-b flex items-center justify-between px-8 shrink-0">
+                <h2 id="view-title" class="text-sm font-semibold text-slate-600">Dashboard</h2>
+                <div class="flex items-center gap-4">
+                    <div id="user-id-display" class="text-[10px] text-slate-400 font-mono hidden md:block"></div>
+                    <button onclick="openModal('project')" class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-xs font-bold transition-all shadow-sm active:scale-95">
+                        <i data-lucide="plus" class="w-3.5 h-3.5"></i> New Project
+                    </button>
+                </div>
+            </header>
+
+            <div id="main-view" class="flex-1 overflow-y-auto p-8 scrollbar-hide">
+                <div id="dashboard-content" class="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-6"></div>
+                
+                <div id="report-content" class="hidden space-y-8">
+                    <div class="bg-white rounded-xl border p-6 shadow-sm">
+                        <div class="flex justify-between items-center mb-4">
+                            <h3 class="text-sm font-bold flex items-center gap-2"><i data-lucide="code" class="text-slate-500"></i> Wiki Markdown (Weekly Report)</h3>
+                            <div class="flex gap-2">
+                                <button onclick="renderReport()" class="text-[10px] bg-blue-50 text-blue-600 px-3 py-1 rounded flex items-center gap-1">
+                                    <i data-lucide="refresh-cw" class="w-3 h-3"></i> Refresh
+                                </button>
+                                <button onclick="copyToClipboard('markdown-text')" class="text-[10px] bg-slate-100 hover:bg-slate-200 px-3 py-1 rounded flex items-center gap-1">
+                                    <i data-lucide="copy" class="w-3 h-3"></i> Copy
+                                </button>
+                            </div>
+                        </div>
+                        <div class="text-[10px] text-slate-400 mb-2 italic">* '이번 주' 목표 일정이 설정되고 '리포트 포함'이 켜진 항목만 노출됩니다.</div>
+                        <pre id="markdown-text" class="bg-slate-50 p-4 rounded-lg text-xs text-slate-700 overflow-x-auto border font-mono whitespace-pre-wrap"></pre>
+                    </div>
+                </div>
+
+                <div id="archive-content" class="hidden space-y-6">
+                    <div id="archive-list" class="space-y-4"></div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- 모달 시스템 -->
+    <div id="modal-overlay" class="fixed inset-0 bg-black/50 hidden z-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl w-full max-w-md p-8 shadow-2xl transition-all duration-300 transform" id="modal-box">
+            <div id="modal-content"></div>
+        </div>
+    </div>
+
+    <!-- Firebase 데이터 처리 로직 -->
+    <script type="module">
+        import { doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+
+        let projects = [];
+        let currentUser = null;
+
+        async function init() {
+            const auth = window.auth;
+            const db = window.db;
+
+            // 인증 로직 (Rule 3)
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (err) { console.error("Auth failed", err); }
+
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    currentUser = user;
+                    document.getElementById('user-id-display').textContent = `User: ${user.uid.substring(0, 8)}...`;
+                    document.getElementById('sync-status').innerHTML = `<div class="w-1.5 h-1.5 rounded-full bg-green-400"></div> Cloud Synced`;
+                    
+                    const userDocRef = doc(db, 'artifacts', window.appId, 'users', user.uid, 'settings', 'plannerData');
+                    
+                    // 실시간 동기화 리스너
+                    onSnapshot(userDocRef, (docSnap) => {
+                        projects = docSnap.exists() ? (docSnap.data().projects || []) : [];
+                        window.renderCurrentView();
+                    }, (err) => {
+                        console.error("Firestore sync error", err);
+                        document.getElementById('sync-status').innerHTML = `<div class="w-1.5 h-1.5 rounded-full bg-red-400"></div> Sync Error`;
+                    });
+                }
+            });
+        }
+
+        // 전역 데이터 저장 인터페이스
+        window.saveData = async () => {
+            if (!currentUser) return;
+            const userDocRef = doc(window.db, 'artifacts', window.appId, 'users', currentUser.uid, 'settings', 'plannerData');
+            await setDoc(userDocRef, { projects });
+        };
+
+        window.getProjects = () => projects;
+        window.setProjects = (newProjs) => { projects = newProjs; window.saveData(); };
+
+        window.onload = init;
+    </script>
+
+    <!-- 인터페이스 조작 로직 -->
+    <script>
+        // --- 네비게이션 제어 ---
+        function switchView(view) {
+            ['dashboard', 'report', 'archive'].forEach(v => {
+                const el = document.getElementById(`${v}-content`);
+                if (el) el.classList.add('hidden');
+                const nav = document.getElementById(`nav-${v}`);
+                if (nav) {
+                    nav.classList.remove('nav-active', 'text-white');
+                    nav.classList.add('text-slate-400', 'hover:bg-slate-800');
+                }
+            });
+            const target = document.getElementById(`${view}-content`);
+            if (target) target.classList.remove('hidden');
+            const navBtn = document.getElementById(`nav-${view}`);
+            if (navBtn) {
+                navBtn.classList.add('nav-active', 'text-white');
+                navBtn.classList.remove('text-slate-400', 'hover:bg-slate-800');
+            }
+            document.getElementById('view-title').textContent = view === 'dashboard' ? 'Dashboard' : (view === 'report' ? 'Report Mode' : 'Year-End Review');
+            renderCurrentView();
+            lucide.createIcons();
+        }
+
+        function renderCurrentView() {
+            const activeNav = document.querySelector('.nav-active');
+            if (!activeNav) return;
+            const id = activeNav.id;
+            if (id.includes('dashboard')) renderDashboard();
+            else if (id.includes('report')) renderReport();
+            else if (id.includes('archive')) renderArchive();
+        }
+
+        // --- 유틸리티 ---
+        const getCurrentDate = () => new Date().toISOString().split('T')[0];
+        const generateId = () => Date.now() + Math.floor(Math.random() * 1000);
+        
+        function isDateInCurrentWeek(dateStr) {
+            if (!dateStr) return false;
+            const now = new Date();
+            const day = now.getDay();
+            const diff = day === 0 ? -6 : 1 - day;
+            const monday = new Date(now); monday.setDate(now.getDate() + diff); monday.setHours(0,0,0,0);
+            const sunday = new Date(monday); sunday.setDate(monday.getDate() + 6); sunday.setHours(23,59,59,999);
+            const target = new Date(dateStr);
+            return target >= monday && target <= sunday;
+        }
+
+        // --- 렌더링 함수군 ---
+        function renderDashboard() {
+            const container = document.getElementById('dashboard-content');
+            const projs = (window.getProjects ? window.getProjects() : []).filter(p => p.status !== "Completed");
+            
+            if (projs.length === 0) {
+                container.innerHTML = `<div class="col-span-full py-20 text-center text-slate-400 border-2 border-dashed rounded-2xl text-xs">프로젝트를 생성하여 시작하세요.</div>`;
+                return;
+            }
+
+            container.innerHTML = projs.map(project => `
+                <div class="glass-card rounded-2xl overflow-hidden shadow-sm flex flex-col h-[580px] animate-fadeIn">
+                    <div class="p-5 border-b bg-slate-50/80 shrink-0">
+                        <div class="flex justify-between items-center mb-2">
+                            <div class="overflow-hidden flex-1"><h3 class="text-base font-bold text-slate-800 truncate pr-2">${project.title}</h3></div>
+                            <div class="flex items-center gap-1 shrink-0 ml-2">
+                                <button onclick="toggleProjectStatus(${project.id})" class="status-badge ${project.status === 'Completed' ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700'}">${project.status === 'Completed' ? 'Done' : 'In Progress'}</button>
+                                <button onclick="openModal('editProject', ${project.id})" class="btn-icon text-slate-400"><i data-lucide="settings" class="w-3 h-3"></i></button>
+                            </div>
+                        </div>
+                        <div class="flex gap-3 text-[10px] font-semibold">
+                            <a href="${project.wikiUrl || '#'}" target="_blank" class="flex items-center gap-1 ${project.wikiUrl ? 'text-slate-500 hover:text-blue-600' : 'text-slate-300 pointer-events-none'}"><i data-lucide="link" class="w-2.5 h-2.5"></i> Wiki</a>
+                            <a href="${project.jiraUrl || '#'}" target="_blank" class="flex items-center gap-1 ${project.jiraUrl ? 'text-slate-500 hover:text-blue-600' : 'text-slate-300 pointer-events-none'}"><i data-lucide="external-link" class="w-2.5 h-2.5"></i> Jira</a>
+                        </div>
+                    </div>
+                    <div class="p-5 space-y-6 overflow-y-auto scrollbar-hide flex-1">
+                        ${project.tasks.map(task => `
+                            <div class="space-y-3 pb-4 border-b border-slate-100 last:border-0">
+                                <div class="flex items-center justify-between">
+                                    <div class="flex items-center gap-2 overflow-hidden flex-1">
+                                        <i data-lucide="clipboard-list" class="w-3 h-3 text-slate-400 shrink-0"></i>
+                                        <span class="font-bold text-xs text-slate-700 truncate">${task.title}</span>
+                                        <span onclick="openModal('editTaskDate', ${project.id}, ${task.id})" class="cursor-pointer text-[7px] font-bold whitespace-nowrap px-1 py-0.5 rounded transition-colors ${task.completedDate ? 'bg-blue-50 text-blue-500' : 'bg-slate-100 text-slate-400 hover:bg-slate-200'}">
+                                            ${task.completedDate ? `✓ ${task.completedDate}` : `📅 ${task.targetDate || '-'}`}
+                                        </span>
+                                    </div>
+                                    <div class="flex items-center gap-1 shrink-0 ml-2">
+                                        <button onclick="toggleTaskStatus(${project.id}, ${task.id})" class="status-badge ${task.status === 'Done' ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700'}">${task.status === 'Done' ? 'Done' : 'In Progress'}</button>
+                                        <button onclick="openModal('subtask', ${project.id}, ${task.id})" class="btn-icon text-blue-500"><i data-lucide="plus" class="w-2.5 h-2.5"></i></button>
+                                        <button onclick="openModal('editTask', ${project.id}, ${task.id})" class="btn-icon text-slate-300 hover:text-slate-500"><i data-lucide="more-vertical" class="w-2.5 h-2.5"></i></button>
+                                    </div>
+                                </div>
+                                <div class="task-cascade space-y-2">
+                                    ${task.subTasks.map(sub => `
+                                        <div class="flex items-center justify-between gap-2 group">
+                                            <div class="flex items-center gap-2.5 overflow-hidden">
+                                                <input type="checkbox" ${sub.completed ? 'checked' : ''} onchange="toggleSubTask(${project.id}, ${task.id}, ${sub.id})" class="w-2.5 h-2.5 rounded border-slate-300 text-blue-600 cursor-pointer">
+                                                <span class="text-[10px] truncate ${sub.completed ? 'text-slate-400 line-through' : 'text-slate-600'}">${sub.title}</span>
+                                            </div>
+                                            <div class="flex items-center gap-1 shrink-0">
+                                                <span class="text-[7px] font-bold whitespace-nowrap ${sub.completed ? 'text-green-500' : 'text-slate-300'}">
+                                                    ${sub.completed ? `✓ ${sub.completedDate}` : `📅 ${sub.targetDate || '-'}`}
+                                                </span>
+                                                <div class="flex items-center gap-1 ml-1">
+                                                    <button onclick="toggleReportInclude(${project.id}, ${task.id}, ${sub.id})" class="p-0.5 ${sub.includeReport !== false ? 'text-blue-500' : 'text-slate-200'}" title="Report 포함 여부">
+                                                        <i data-lucide="${sub.includeReport !== false ? 'eye' : 'eye-off'}" class="w-2 h-2"></i>
+                                                    </button>
+                                                    <button onclick="openModal('editSubTask', ${project.id}, ${task.id}, ${sub.id})" class="p-0.5 text-slate-300 hover:text-blue-500">
+                                                        <i data-lucide="edit-3" class="w-2 h-2"></i>
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            </div>
+                        `).join('')}
+                        <button onclick="openModal('task', ${project.id})" class="w-full py-2 border-2 border-dashed border-slate-100 rounded-xl text-[9px] font-bold text-slate-300 hover:border-blue-200 hover:text-blue-400 uppercase tracking-widest">+ Add New Task</button>
+                    </div>
+                </div>
+            `).join('');
+            lucide.createIcons();
+        }
+
+        function renderReport() {
+            let markdown = "## 📅 주간 업무 보고\n\n";
+            const projs = window.getProjects ? window.getProjects() : [];
+
+            projs.forEach(p => {
+                if(p.status === 'Completed') return;
+                markdown += `### [과제] ${p.title}\n`;
+                let doneItems = [], pendingItems = [];
+                
+                p.tasks.forEach(t => {
+                    t.subTasks.forEach(s => {
+                        // 이번 주 기간에 속하고 + 리포트 포함 옵션이 켜져 있는 것
+                        if (isDateInCurrentWeek(s.targetDate) && s.includeReport !== false) {
+                            if (s.completed) doneItems.push(`- **${t.title}**: ${s.title}`);
+                            else pendingItems.push(`- **${t.title}**: ${s.title}`);
+                        }
+                    });
+                    // 서브태스크가 없는 태스크 단위 확인
+                    if (isDateInCurrentWeek(t.targetDate) && t.subTasks.length === 0) {
+                        if (t.status === 'Done') doneItems.push(`- **${t.title}**`);
+                        else pendingItems.push(`- **${t.title}**`);
+                    }
+                });
+
+                if (doneItems.length) markdown += `#### ✅ 진행 중 사항\n${doneItems.join('\n')}\n\n`;
+                if (pendingItems.length) markdown += `#### 🚀 진행 예정 사항\n${pendingItems.join('\n')}\n\n`;
+                if (!doneItems.length && !pendingItems.length) markdown += `*(이번 주 필터링된 업무 없음)*\n\n`;
+            });
+            document.getElementById('markdown-text').textContent = markdown;
+        }
+
+        function renderArchive() {
+            const container = document.getElementById('archive-list');
+            const projs = window.getProjects ? window.getProjects() : [];
+            const archived = projs.filter(p => p.status === "Completed");
+            
+            container.innerHTML = archived.map(p => `
+                <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+                    <div class="flex items-center gap-3">
+                        <div class="w-8 h-8 rounded-full bg-blue-50 flex items-center justify-center text-blue-500"><i data-lucide="award" class="w-4 h-4"></i></div>
+                        <div><h4 class="font-bold text-sm text-slate-800">${p.title}</h4></div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button onclick="toggleProjectStatus(${p.id})" class="status-badge bg-green-100 text-green-700">Done</button>
+                        <button onclick="deleteProject(${p.id})" class="text-[10px] text-red-400 hover:text-red-600 transition-colors">Delete</button>
+                    </div>
+                </div>
+            `).join('') || '<p class="text-center py-20 text-slate-400 text-sm">완료된 프로젝트가 없습니다.</p>';
+            lucide.createIcons();
+        }
+
+        // --- 기능 조작 함수군 ---
+        window.toggleProjectStatus = (id) => {
+            const projs = [...window.getProjects()]; const p = projs.find(x => x.id == id);
+            p.status = p.status === 'Completed' ? 'In Progress' : 'Completed';
+            window.setProjects(projs);
+        };
+        window.toggleTaskStatus = (pId, tId) => {
+            const projs = [...window.getProjects()]; const t = projs.find(p => p.id == pId).tasks.find(t => t.id == tId);
+            t.status = t.status === 'Done' ? 'In Progress' : 'Done'; 
+            t.completedDate = t.status === 'Done' ? getCurrentDate() : null;
+            window.setProjects(projs);
+        };
+        window.toggleSubTask = (pId, tId, sId) => {
+            const projs = [...window.getProjects()]; const s = projs.find(p => p.id == pId).tasks.find(t => t.id == tId).subTasks.find(s => s.id == sId);
+            s.completed = !s.completed; s.completedDate = s.completed ? getCurrentDate() : null;
+            window.setProjects(projs);
+        };
+        window.toggleReportInclude = (pId, tId, sId) => {
+            const projs = [...window.getProjects()]; const s = projs.find(p => p.id == pId).tasks.find(t => t.id == tId).subTasks.find(s => s.id == sId);
+            s.includeReport = s.includeReport === false; window.setProjects(projs);
+        };
+        window.deleteProject = (id) => { if(confirm("정말 삭제하시겠습니까?")) window.setProjects(window.getProjects().filter(p => p.id != id)); };
+
+        // --- 내보내기 및 복사 ---
+        window.exportToCSV = () => {
+            let csv = "Project,Task,SubTask,TargetDate,Status,CompletedDate\n";
+            window.getProjects().forEach(p => p.tasks.forEach(t => {
+                if (t.subTasks.length) t.subTasks.forEach(s => csv += `"${p.title}","${t.title}","${s.title}","${s.targetDate}","${s.completed ? 'Done' : 'Pending'}","${s.completedDate || ''}"\n`);
+                else csv += `"${p.title}","${t.title}","-","${t.targetDate}","${t.status}","${t.completedDate || ''}"\n`;
+            }));
+            const blob = new Blob(["\ufeff" + csv], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = `Planner_Data_${getCurrentDate()}.csv`;
+            link.click();
+        };
+
+        window.copyToClipboard = (id) => {
+            const text = document.getElementById(id).innerText;
+            const el = document.createElement('textarea'); el.value = text; document.body.appendChild(el); el.select(); document.execCommand('copy'); document.body.removeChild(el); alert('리포트 내용이 복사되었습니다!');
+        };
+
+        // --- 모달 관리 ---
+        window.openModal = (type, pId = null, tId = null, sId = null) => {
+            const overlay = document.getElementById('modal-overlay'); const box = document.getElementById('modal-box');
+            const content = document.getElementById('modal-content');
+            overlay.classList.remove('hidden'); box.classList.remove('scale-95', 'opacity-0');
+            if (type === 'project') content.innerHTML = `<h3 class="text-lg font-bold mb-4 text-slate-800">새 프로젝트 생성</h3><input type="text" id="m-p-title" placeholder="프로젝트명" class="w-full p-2.5 border rounded-lg mb-3 text-sm outline-none focus:ring-1 focus:ring-blue-500"><input type="url" id="m-p-wiki" placeholder="Wiki URL" class="w-full p-2.5 border rounded-lg mb-3 text-sm outline-none"><input type="url" id="m-p-jira" placeholder="Jira URL" class="w-full p-2.5 border rounded-lg mb-5 text-sm outline-none"><div class="flex gap-2"><button onclick="closeModal()" class="flex-1 py-2 bg-slate-100 rounded-lg text-sm">취소</button><button onclick="saveNewProject()" class="flex-1 py-2 bg-blue-600 text-white rounded-lg text-sm font-bold active:scale-95">저장</button></div>`;
+            else if (type === 'task') content.innerHTML = `<h3 class="text-lg font-bold mb-4 text-slate-800">태스크 추가</h3><input type="text" id="m-t-title" placeholder="태스크명" class="w-full p-2.5 border rounded-lg mb-3 text-sm"><input type="date" id="m-t-date" class="w-full p-2.5 border rounded-lg mb-5 text-sm" value="${getCurrentDate()}"><div class="flex gap-2"><button onclick="closeModal()" class="flex-1 py-2 bg-slate-100 rounded-lg text-sm">취소</button><button onclick="saveNewTask(${pId})" class="flex-1 py-2 bg-blue-600 text-white rounded-lg text-sm font-bold active:scale-95">추가</button></div>`;
+            else if (type === 'subtask') content.innerHTML = `<h3 class="text-lg font-bold mb-4 text-slate-800">서브태스크 추가</h3><input type="text" id="m-s-title" placeholder="실행 단위 내용" class="w-full p-2.5 border rounded-lg mb-3 text-sm"><input type="date" id="m-s-date" class="w-full p-2.5 border rounded-lg mb-5 text-sm" value="${getCurrentDate()}"><div class="flex gap-2"><button onclick="closeModal()" class="flex-1 py-2 bg-slate-100 rounded-lg text-sm">취소</button><button onclick="saveNewSubTask(${pId}, ${tId})" class="flex-1 py-2 bg-blue-600 text-white rounded-lg text-sm font-bold active:scale-95">추가</button></div>`;
+            else if (type === 'editProject') { const p = window.getProjects().find(x => x.id == pId); content.innerHTML = `<h3 class="text-lg font-bold mb-4 text-slate-800">프로젝트 편집</h3><input type="text" id="m-p-title" value="${p.title}" class="w-full p-2.5 border rounded-lg mb-5 text-sm"><div class="flex gap-2"><button onclick="deleteProject(${pId}); closeModal();" class="px-3 py-2 bg-red-50 text-red-500 rounded-lg text-xs font-bold">삭제</button><button onclick="updateProjectInfo(${pId})" class="flex-1 py-2 bg-blue-600 text-white rounded-lg text-sm font-bold active:scale-95">수정 완료</button></div>`; }
+            else if (type === 'editTaskDate') { const t = window.getProjects().find(p => p.id == pId).tasks.find(x => x.id == tId); content.innerHTML = `<h3 class="text-lg font-bold mb-4 text-slate-800">목표 일정 변경</h3><input type="date" id="m-t-date" value="${t.targetDate}" class="w-full p-2.5 border rounded-lg mb-5"><button onclick="updateTaskDateValue(${pId}, ${tId})" class="w-full py-2 bg-blue-600 text-white rounded-lg text-sm font-bold active:scale-95">변경 완료</button>`; }
+            else if (type === 'editTask') { const t = window.getProjects().find(p => p.id == pId).tasks.find(x => x.id == tId); content.innerHTML = `<h3 class="text-lg font-bold mb-4 text-slate-800">태스크 편집</h3><input type="text" id="m-t-title" value="${t.title}" class="w-full p-2.5 border rounded-lg mb-5 text-sm"><div class="flex gap-2"><button onclick="deleteTask(${pId}, ${tId}); closeModal();" class="px-3 py-2 bg-red-50 text-red-500 rounded-lg text-xs font-bold">삭제</button><button onclick="updateTaskInfo(${pId}, ${tId})" class="flex-1 py-2 bg-blue-600 text-white rounded-lg text-sm font-bold active:scale-95">수정 완료</button></div>`; }
+            else if (type === 'editSubTask') { const s = window.getProjects().find(p => p.id == pId).tasks.find(t => t.id == tId).subTasks.find(x => x.id == sId); content.innerHTML = `<h3 class="text-lg font-bold mb-4 text-slate-800">서브태스크 편집</h3><input type="text" id="m-s-title" value="${s.title}" class="w-full p-2.5 border rounded-lg mb-3 text-sm"><input type="date" id="m-s-date" value="${s.targetDate}" class="w-full p-2.5 border rounded-lg mb-5 text-sm"><div class="flex gap-2"><button onclick="deleteSubTask(${pId}, ${tId}, ${sId}); closeModal();" class="px-3 py-2 bg-red-50 text-red-500 rounded-lg text-xs font-bold">삭제</button><button onclick="updateSubTaskInfo(${pId}, ${tId}, ${sId})" class="flex-1 py-2 bg-blue-600 text-white rounded-lg text-sm font-bold active:scale-95">저장</button></div>`; }
+            lucide.createIcons();
+        };
+
+        window.closeModal = () => { document.getElementById('modal-box').classList.add('scale-95', 'opacity-0'); setTimeout(() => document.getElementById('modal-overlay').classList.add('hidden'), 200); };
+        window.saveNewProject = () => { const title = document.getElementById('m-p-title').value; if(!title) return; window.setProjects([...window.getProjects(), { id: generateId(), title, status: "In Progress", wikiUrl: document.getElementById('m-p-wiki').value, jiraUrl: document.getElementById('m-p-jira').value, tasks: [] }]); closeModal(); };
+        window.saveNewTask = (pId) => { const title = document.getElementById('m-t-title').value; if(!title) return; const ps = [...window.getProjects()]; ps.find(p => p.id == pId).tasks.push({ id: generateId(), title, status: "In Progress", targetDate: document.getElementById('m-t-date').value, subTasks: [] }); window.setProjects(ps); closeModal(); };
+        window.saveNewSubTask = (pId, tId) => { const title = document.getElementById('m-s-title').value; if(!title) return; const ps = [...window.getProjects()]; ps.find(p => p.id == pId).tasks.find(t => t.id == tId).subTasks.push({ id: generateId(), title, targetDate: document.getElementById('m-s-date').value, completed: false, includeReport: true }); window.setProjects(ps); closeModal(); };
+        window.updateTaskDateValue = (pId, tId) => { const ps = [...window.getProjects()]; ps.find(p => p.id == pId).tasks.find(t => t.id == tId).targetDate = document.getElementById('m-t-date').value; window.setProjects(ps); closeModal(); };
+        window.updateProjectInfo = (id) => { const ps = [...window.getProjects()]; const p = ps.find(x => x.id == id); p.title = document.getElementById('m-p-title').value; window.setProjects(ps); closeModal(); };
+        window.updateTaskInfo = (pId, tId) => { const ps = [...window.getProjects()]; const t = ps.find(p => p.id == pId).tasks.find(x => x.id == tId); t.title = document.getElementById('m-t-title').value; window.setProjects(ps); closeModal(); };
+        window.updateSubTaskInfo = (pId, tId, sId) => { const ps = [...window.getProjects()]; const s = ps.find(p => p.id == pId).tasks.find(t => t.id == tId).subTasks.find(x => x.id == sId); s.title = document.getElementById('m-s-title').value; s.targetDate = document.getElementById('m-s-date').value; window.setProjects(ps); closeModal(); };
+        window.deleteTask = (pId, tId) => { if(confirm("태스크를 삭제하시겠습니까?")) { const ps = [...window.getProjects()]; const p = ps.find(p => p.id == pId); p.tasks = p.tasks.filter(t => t.id != tId); window.setProjects(ps); } };
+        window.deleteSubTask = (pId, tId, sId) => { if(confirm("삭제하시겠습니까?")) { const ps = [...window.getProjects()]; const t = ps.find(p => p.id == pId).tasks.find(t => t.id == tId); t.subTasks = t.subTasks.filter(s => s.id != sId); window.setProjects(ps); } };
+    </script>
+</body>
+</html>
